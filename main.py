@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from PySide6.QtCore import QDate, Qt, QSize
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase, QIcon, QPixmap
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QStandardPaths
 
 from matplotlib import font_manager, rcParams
+from matplotlib.ticker import FuncFormatter
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
@@ -237,6 +238,49 @@ def format_korean_unit(num: int | float, category: str) -> str:
     return f"({' '.join(result)} 메소)" if result else ""
 
 
+def format_compact_korean_number(value: int | float, suffix: str = "") -> str:
+    """그래프 축에 사용할 짧은 한글 단위 표기입니다.
+
+    변경 이유:
+    - 5,000,000,000,000처럼 큰 메소 값이 그래프 Y축에 그대로 표시되면
+      왼쪽 축 글자가 길어져 그래프가 밀리거나 잘려 보입니다.
+    - 축에는 5조, 1.2억처럼 짧게 표시하고, 정확한 값은 호버 툴팁에서 보여줍니다.
+    """
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError):
+        return f"0{suffix}"
+
+    if numeric_value == 0:
+        return f"0{suffix}"
+
+    sign = "-" if numeric_value < 0 else ""
+    numeric_value = abs(numeric_value)
+
+    units = [
+        (1_000_000_000_000, "조"),
+        (100_000_000, "억"),
+        (10_000, "만"),
+    ]
+
+    for unit_value, unit_name in units:
+        if numeric_value >= unit_value:
+            scaled_value = numeric_value / unit_value
+            if scaled_value >= 100 or scaled_value.is_integer():
+                text_value = f"{scaled_value:,.0f}"
+            elif scaled_value >= 10:
+                text_value = f"{scaled_value:,.1f}".rstrip("0").rstrip(".")
+            else:
+                text_value = f"{scaled_value:,.2f}".rstrip("0").rstrip(".")
+            return f"{sign}{text_value}{unit_name}{suffix}"
+
+    return f"{sign}{numeric_value:,.0f}{suffix}"
+
+
+def format_compact_meso_axis(value: int | float, _position=None) -> str:
+    return format_compact_korean_number(value)
+
+
 def signed_amount(record: LedgerRecord) -> int:
     return -record.amount if record.type == TYPE_EXPENSE else record.amount
 
@@ -253,8 +297,97 @@ def make_button(text: str, object_name: str = "PrimaryButton") -> QPushButton:
 def make_action_button(text: str, object_name: str) -> QPushButton:
     """테이블 안에서 잘리지 않는 고정 크기 액션 버튼을 만듭니다."""
     button = make_button(text, object_name)
-    button.setFixedSize(58, 28)
+    # 변경: 판매 버튼이 오른쪽에서 살짝 잘리는 문제를 줄이기 위해 버튼 크기를 명확히 고정합니다.
+    button.setFixedSize(56, 28)
     return button
+
+
+class FlatComboBox(QComboBox):
+    """Windows 기본 콤보박스 드롭다운 영역이 투박하게 보이지 않도록 직접 그리는 콤보박스입니다.
+
+    변경 이유:
+    - 단순 QSS만으로 Windows 기본 드롭다운 버튼을 완전히 없애기 어렵습니다.
+    - 하지만 직접 그릴 때 텍스트 영역을 너무 좁게 잡으면 '수입'이 '수'처럼 잘립니다.
+    - 그래서 sizeHint/minimumSizeHint로 필요한 폭을 계산하고, paintEvent도 넉넉한 텍스트 영역을 사용합니다.
+    """
+
+    def _required_width(self) -> int:
+        longest_text_width = 0
+        metrics = self.fontMetrics()
+        for index in range(self.count()):
+            longest_text_width = max(longest_text_width, metrics.horizontalAdvance(self.itemText(index)))
+        longest_text_width = max(longest_text_width, metrics.horizontalAdvance(self.currentText()))
+        return longest_text_width + 58
+
+    def sizeHint(self) -> QSize:
+        base_size = super().sizeHint()
+        return QSize(max(base_size.width(), self._required_width()), max(base_size.height(), 40))
+
+    def minimumSizeHint(self) -> QSize:
+        base_size = super().minimumSizeHint()
+        return QSize(max(base_size.width(), self._required_width()), max(base_size.height(), 40))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        border_color = QColor("#6366f1") if self.hasFocus() else QColor("#d8e1ee")
+        text_color = QColor("#1e293b") if self.isEnabled() else QColor("#94a3b8")
+
+        painter.setPen(QPen(border_color, 1))
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawRoundedRect(rect, 10, 10)
+
+        # 변경: 오른쪽 화살표 영역을 제외하되 텍스트 영역을 넉넉히 확보합니다.
+        text_rect = self.rect().adjusted(12, 0, -26, 0)
+        painter.setPen(text_color)
+        painter.setFont(self.font())
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, self.currentText())
+
+        center_x = self.width() - 16
+        center_y = self.height() // 2
+        painter.setPen(QPen(QColor("#64748b"), 2))
+        painter.drawLine(center_x - 4, center_y - 2, center_x, center_y + 2)
+        painter.drawLine(center_x, center_y + 2, center_x + 4, center_y - 2)
+
+
+class FlatDateEdit(QDateEdit):
+    """Windows 기본 날짜 선택 버튼을 숨기고 같은 스타일로 직접 그리는 날짜 입력 위젯입니다."""
+
+    def _required_width(self) -> int:
+        return self.fontMetrics().horizontalAdvance(self.date().toString(self.displayFormat())) + 58
+
+    def sizeHint(self) -> QSize:
+        base_size = super().sizeHint()
+        return QSize(max(base_size.width(), self._required_width()), max(base_size.height(), 40))
+
+    def minimumSizeHint(self) -> QSize:
+        base_size = super().minimumSizeHint()
+        return QSize(max(base_size.width(), self._required_width()), max(base_size.height(), 40))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        border_color = QColor("#6366f1") if self.hasFocus() else QColor("#d8e1ee")
+        text_color = QColor("#1e293b") if self.isEnabled() else QColor("#94a3b8")
+
+        painter.setPen(QPen(border_color, 1))
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawRoundedRect(rect, 10, 10)
+
+        text_rect = self.rect().adjusted(12, 0, -26, 0)
+        painter.setPen(text_color)
+        painter.setFont(self.font())
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, self.date().toString(self.displayFormat()))
+
+        center_x = self.width() - 16
+        center_y = self.height() // 2
+        painter.setPen(QPen(QColor("#64748b"), 2))
+        painter.drawLine(center_x - 4, center_y - 2, center_x, center_y + 2)
+        painter.drawLine(center_x, center_y + 2, center_x + 4, center_y - 2)
 
 
 def make_card() -> QFrame:
@@ -288,18 +421,24 @@ class EditRecordDialog(QDialog):
         title.setObjectName("DialogTitle")
         layout.addWidget(title)
 
-        self.date_edit = QDateEdit()
+        self.date_edit = FlatDateEdit()
         parsed = parse_any_date(record.date)
         self.date_edit.setDate(QDate(parsed.year, parsed.month, parsed.day))
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat("yyyy-MM-dd")
+        self.date_edit.setMinimumWidth(126)
+        self.date_edit.setFixedHeight(40)
 
-        self.type_combo = QComboBox()
+        self.type_combo = FlatComboBox()
         self.type_combo.addItems([TYPE_INCOME, TYPE_EXPENSE])
+        self.type_combo.setMinimumWidth(94)
+        self.type_combo.setFixedHeight(40)
         self.type_combo.setCurrentText(record.type)
 
-        self.category_combo = QComboBox()
+        self.category_combo = FlatComboBox()
         self.category_combo.addItems([CATEGORY_MESO, CATEGORY_ZOGAK])
+        self.category_combo.setMinimumWidth(94)
+        self.category_combo.setFixedHeight(40)
         self.category_combo.setCurrentText(record.category)
 
         self.amount_input = QLineEdit(str(record.amount))
@@ -396,15 +535,18 @@ class LedgerChart(QWidget):
             text_item.set_fontproperties(MATPLOTLIB_FONT_PROP)
 
     def _format_hover_text(self, point: dict[str, Any]) -> str:
+        meso_compact = format_compact_korean_number(point["meso"], " 메소")
         if point["use_calc"]:
             return (
                 f'{point["label"]}\n'
-                f'통합 순수익: {point["meso"]:,} 메소'
+                f'통합 순수익: {point["meso"]:,} 메소\n'
+                f'({meso_compact})'
             )
 
         return (
             f'{point["label"]}\n'
             f'메소 변동량: {point["meso"]:,} 메소\n'
+            f'({meso_compact})\n'
             f'조각 변동량: {point["zogak"]:,} 개'
         )
 
@@ -435,7 +577,7 @@ class LedgerChart(QWidget):
 
     def update_chart(self, records: list[LedgerRecord], days: int, use_zogak_calc: bool, price_per_zogak: int) -> None:
         self.figure.clear()
-        self.figure.subplots_adjust(left=0.12, right=0.88, top=0.83, bottom=0.22)
+        self.figure.subplots_adjust(left=0.10, right=0.88, top=0.83, bottom=0.22)
 
         ax = self.figure.add_subplot(111)
         self._hover_points.clear()
@@ -497,8 +639,8 @@ class LedgerChart(QWidget):
         ax.set_xticklabels(labels, rotation=0, color="#334155")
         ax.tick_params(axis="y", colors="#334155", labelsize=8)
         ax.tick_params(axis="x", colors="#334155", labelsize=8)
+        ax.yaxis.set_major_formatter(FuncFormatter(format_compact_meso_axis))
         ax.grid(axis="y", alpha=0.18, linewidth=0.8)
-        ax.ticklabel_format(style="plain", axis="y")
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.spines["left"].set_color("#cbd5e1")
@@ -648,16 +790,22 @@ class MapleLedgerWindow(QMainWindow):
         layout = QHBoxLayout(card)
         layout.setSpacing(8)
 
-        self.date_input = QDateEdit()
+        self.date_input = FlatDateEdit()
         self.date_input.setDate(QDate.currentDate())
         self.date_input.setDisplayFormat("yyyy-MM-dd")
+        self.date_input.setMinimumWidth(126)
+        self.date_input.setFixedHeight(40)
         self.date_input.setCalendarPopup(True)
 
-        self.type_combo = QComboBox()
+        self.type_combo = FlatComboBox()
         self.type_combo.addItems([TYPE_INCOME, TYPE_EXPENSE])
+        self.type_combo.setMinimumWidth(94)
+        self.type_combo.setFixedHeight(40)
 
-        self.category_combo = QComboBox()
+        self.category_combo = FlatComboBox()
         self.category_combo.addItems([CATEGORY_MESO, CATEGORY_ZOGAK])
+        self.category_combo.setMinimumWidth(94)
+        self.category_combo.setFixedHeight(40)
 
         self.amount_input = QLineEdit()
         self.amount_input.setPlaceholderText("수량 입력")
@@ -725,11 +873,15 @@ class MapleLedgerWindow(QMainWindow):
         title = QLabel("기록 목록")
         title.setObjectName("SectionTitle")
 
-        self.filter_combo = QComboBox()
+        self.filter_combo = FlatComboBox()
         self.filter_combo.addItems(["전체", CATEGORY_MESO, CATEGORY_ZOGAK])
+        self.filter_combo.setMinimumWidth(100)
+        self.filter_combo.setFixedHeight(40)
 
-        self.sort_combo = QComboBox()
+        self.sort_combo = FlatComboBox()
         self.sort_combo.addItems(["최신순", "금액높은순", "금액낮은순"])
+        self.sort_combo.setMinimumWidth(120)
+        self.sort_combo.setFixedHeight(40)
 
         top_row.addWidget(title)
         top_row.addStretch()
@@ -747,12 +899,17 @@ class MapleLedgerWindow(QMainWindow):
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
         self.table.setMinimumHeight(270)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        # 변경: 항목 칸이 지나치게 넓어 보였기 때문에 고정 폭으로 줄이고,
+        # 금액/관리 칸이 더 넉넉하게 보이도록 비율을 재조정했습니다.
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
-        self.table.setColumnWidth(4, 190)
+        self.table.setColumnWidth(0, 92)
+        self.table.setColumnWidth(1, 58)
+        self.table.setColumnWidth(2, 150)
+        self.table.setColumnWidth(4, 214)
         layout.addWidget(self.table)
 
         self.filter_combo.currentTextChanged.connect(self.render_table)
@@ -769,10 +926,12 @@ class MapleLedgerWindow(QMainWindow):
         title = QLabel("기간별 분석")
         title.setObjectName("SectionTitle")
 
-        self.period_combo = QComboBox()
+        self.period_combo = FlatComboBox()
         self.period_combo.addItem("1주일", 7)
         self.period_combo.addItem("1개월", 30)
         self.period_combo.addItem("3개월", 90)
+        self.period_combo.setMinimumWidth(100)
+        self.period_combo.setFixedHeight(40)
 
         self.use_zogak_calc_checkbox = QCheckBox("조각값 계산 포함")
         self.graph_btn = make_button("그래프 갱신", "PrimaryButton")
@@ -928,8 +1087,8 @@ class MapleLedgerWindow(QMainWindow):
                 padding: 0px;
                 min-height: 28px;
                 max-height: 28px;
-                min-width: 58px;
-                max-width: 58px;
+                min-width: 56px;
+                max-width: 56px;
                 font-size: 11px;
                 font-weight: 700;
             }
@@ -956,6 +1115,30 @@ class MapleLedgerWindow(QMainWindow):
             }
             QPushButton#ActionSellButton:hover {
                 background: #d1fae5;
+            }
+
+            QMessageBox {
+                background: #ffffff;
+            }
+            QMessageBox QLabel {
+                color: #0f172a;
+                font-size: 13px;
+                font-weight: 500;
+            }
+            QMessageBox QPushButton {
+                background: #f8fafc;
+                color: #1e293b;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+                padding: 7px 18px;
+                min-width: 72px;
+                min-height: 28px;
+                font-weight: 800;
+            }
+            QMessageBox QPushButton:hover {
+                background: #eef2ff;
+                border: 1px solid #a5b4fc;
+                color: #3730a3;
             }
 
             QTableWidget {
@@ -1171,14 +1354,19 @@ class MapleLedgerWindow(QMainWindow):
         if not (0 <= original_index < len(self.records)):
             return
 
-        answer = QMessageBox.question(
-            self,
-            "삭제 확인",
-            "정말로 이 기록을 삭제하시겠습니까?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer != QMessageBox.Yes:
+        # 변경: 기본 Yes/No 버튼이 전역 버튼 스타일과 섞여 희미하게 보이는 문제를 피하기 위해
+        # 삭제 확인창을 직접 구성하고 버튼 문구도 "삭제" / "취소"로 명확히 표시합니다.
+        message_box = QMessageBox(self)
+        message_box.setWindowTitle("삭제 확인")
+        message_box.setIcon(QMessageBox.Question)
+        message_box.setText("정말로 이 기록을 삭제하시겠습니까?")
+        message_box.setInformativeText("삭제한 기록은 되돌릴 수 없습니다.")
+        delete_button = message_box.addButton("삭제", QMessageBox.AcceptRole)
+        cancel_button = message_box.addButton("취소", QMessageBox.RejectRole)
+        message_box.setDefaultButton(cancel_button)
+        message_box.exec()
+
+        if message_box.clickedButton() != delete_button:
             return
 
         del self.records[original_index]
@@ -1291,8 +1479,8 @@ class MapleLedgerWindow(QMainWindow):
 
             action_widget = QWidget()
             action_layout = QHBoxLayout(action_widget)
-            action_layout.setContentsMargins(2, 0, 2, 0)
-            action_layout.setSpacing(5)
+            action_layout.setContentsMargins(0, 0, 0, 0)
+            action_layout.setSpacing(4)
             action_layout.setAlignment(Qt.AlignCenter)
 
             edit_btn = make_action_button("수정", "ActionEditButton")
