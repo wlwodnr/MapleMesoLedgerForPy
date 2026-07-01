@@ -1,5 +1,5 @@
 # Maple Ledger Pro - Python Desktop Version
-
+# 본 프로젝트는 바이브코딩만으로 만든 프로젝트입니다.
 기존 웹 기반 메이플 재화 관리 대시보드를 Python 데스크톱 프로그램으로 이식한 버전입니다.
 
 ## 이번 수정 사항
