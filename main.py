@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QDate, Qt, QSize
+from PySide6.QtCore import QDate, QPoint, Qt, QSize
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
     QInputDialog,
@@ -367,9 +368,17 @@ class EditRecordDialog(QDialog):
 class LedgerChart(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.figure = Figure(figsize=(7, 3.3), tight_layout=True, facecolor="#ffffff")
+        self.figure = Figure(figsize=(7, 3.3), facecolor="#ffffff")
         self.canvas = FigureCanvas(self.figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        # 변경: 마우스 호버 시 표시할 그래프 데이터와 Qt 툴팁 상태를 보관합니다.
+        # Matplotlib annotation은 그래프 레이아웃을 흔들 수 있어 사용하지 않습니다.
+        self._hover_data: list[dict[str, Any]] = []
+        self._hover_axis = None
+        self._last_hover_key: Optional[tuple[int, str]] = None
+        self.canvas.mpl_connect("motion_notify_event", self._on_hover)
+        self.canvas.mpl_connect("figure_leave_event", self._hide_hover_tooltip)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -387,9 +396,78 @@ class LedgerChart(QWidget):
         for text_item in legend.get_texts():
             text_item.set_fontproperties(MATPLOTLIB_FONT_PROP)
 
+    def _format_hover_value(self, value: int, unit: str) -> str:
+        return f"{value:,} {unit}"
+
+    def _make_hover_text(self, row: dict[str, Any]) -> str:
+        if row["use_calc"]:
+            return (
+                f"{row['label']}\n"
+                f"통합 순수익: {self._format_hover_value(row['meso'], '메소')}"
+            )
+
+        return (
+            f"{row['label']}\n"
+            f"메소 변동량: {self._format_hover_value(row['meso'], '메소')}\n"
+            f"조각 변동량: {self._format_hover_value(row['zogak'], '개')}"
+        )
+
+    def _hide_hover_tooltip(self, event=None) -> None:
+        self._last_hover_key = None
+        QToolTip.hideText()
+
+    def _get_global_tooltip_position(self, event):
+        """Matplotlib 이벤트에서 Qt 전역 좌표를 얻습니다."""
+        gui_event = getattr(event, "guiEvent", None)
+        if gui_event is not None:
+            if hasattr(gui_event, "globalPosition"):
+                return gui_event.globalPosition().toPoint()
+            if hasattr(gui_event, "globalPos"):
+                return gui_event.globalPos()
+
+        if event.x is None or event.y is None:
+            return None
+
+        # Matplotlib의 y좌표는 캔버스 아래쪽 기준이라 Qt 좌표계로 뒤집습니다.
+        height = self.canvas.height()
+        return self.canvas.mapToGlobal(QPoint(int(event.x) + 14, height - int(event.y) + 14))
+
+    def _on_hover(self, event) -> None:
+        """그래프 위에 마우스를 올리면 해당 날짜의 메소/조각 수치를 표시합니다."""
+        if event.inaxes is None or event.xdata is None or not self._hover_data:
+            self._hide_hover_tooltip()
+            return
+
+        nearest_index = int(round(event.xdata))
+        if nearest_index < 0 or nearest_index >= len(self._hover_data):
+            self._hide_hover_tooltip()
+            return
+
+        # 막대 또는 점 근처에 있을 때만 툴팁을 보여줍니다.
+        if abs(event.xdata - nearest_index) > 0.42:
+            self._hide_hover_tooltip()
+            return
+
+        row = self._hover_data[nearest_index]
+        tooltip_text = self._make_hover_text(row)
+        hover_key = (nearest_index, tooltip_text)
+        global_pos = self._get_global_tooltip_position(event)
+        if global_pos is None:
+            return
+
+        # 같은 항목 위에서 마우스가 미세하게 움직일 때 툴팁을 계속 다시 그리지 않아 점멸을 줄입니다.
+        if self._last_hover_key == hover_key:
+            return
+
+        self._last_hover_key = hover_key
+        QToolTip.showText(global_pos, tooltip_text, self.canvas)
+
     def update_chart(self, records: list[LedgerRecord], days: int, use_zogak_calc: bool, price_per_zogak: int) -> None:
         self.figure.clear()
+        self._last_hover_key = None
+        QToolTip.hideText()
         ax = self.figure.add_subplot(111)
+        self._hover_axis = ax
 
         step = 1 if days == 7 else 3 if days == 30 else 6
         labels: list[str] = []
@@ -417,6 +495,15 @@ class LedgerChart(QWidget):
             zogak_values.append(daily_zogak)
 
         x = list(range(len(labels)))
+        self._hover_data = [
+            {
+                "label": label,
+                "meso": meso_value,
+                "zogak": zogak_value,
+                "use_calc": use_zogak_calc,
+            }
+            for label, meso_value, zogak_value in zip(labels, meso_values, zogak_values)
+        ]
 
         ax.bar(
             x,
@@ -475,6 +562,9 @@ class LedgerChart(QWidget):
             ax.set_title(f"최근 {days}일 기간별 분석", color="#0f172a", pad=12, fontweight="bold", fontproperties=MATPLOTLIB_FONT_PROP)
         else:
             ax.set_title(f"최근 {days}일 기간별 분석", color="#0f172a", pad=12, fontweight="bold")
+
+        # 변경: tight_layout 대신 고정 여백을 사용해 호버/툴팁 표시 때 그래프 크기가 흔들리지 않게 합니다.
+        self.figure.subplots_adjust(left=0.08, right=0.92, top=0.86, bottom=0.18)
         self.canvas.draw_idle()
 
 

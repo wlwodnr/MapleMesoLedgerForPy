@@ -1,5 +1,5 @@
 # Maple Ledger Pro - Python Desktop Version
-# 본 프로젝트는 바이브코딩만으로 만든 프로젝트입니다.
+
 기존 웹 기반 메이플 재화 관리 대시보드를 Python 데스크톱 프로그램으로 이식한 버전입니다.
 
 ## 이번 수정 사항
@@ -87,3 +87,13 @@ Matplotlib 캐시는 보통 아래 위치 중 하나입니다.
 C:\Users\사용자명\.matplotlib
 C:\Users\사용자명\AppData\Local\matplotlib
 ```
+
+
+## 문제 해결
+- 이전 UI가 그대로 보이면 예전 `dist` 폴더의 exe를 실행한 것일 수 있습니다. 새 압축을 푼 폴더에서 `build_windows.bat`를 다시 실행해 주세요.
+- 이번 빌드 스크립트는 `build`, `dist`, `MapleLedgerPro.spec`를 먼저 삭제한 뒤 새로 빌드합니다.
+- 그래프 한글이 깨지면 Windows에 `맑은 고딕` 또는 `나눔고딕`이 설치되어 있는지 확인해 주세요.
+
+
+## 추가 기능
+- 그래프 위에 마우스를 올리면 해당 날짜의 메소/조각 수치가 툴팁으로 표시됩니다.
