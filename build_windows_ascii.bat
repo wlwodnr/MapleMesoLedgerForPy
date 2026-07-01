@@ -34,7 +34,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo STEP 4 - Build exe
+echo STEP 4 - Clean previous build folders
+if exist build rmdir /s /q build
+if exist dist rmdir /s /q dist
+if exist MapleLedgerPro.spec del /q MapleLedgerPro.spec
+
+echo STEP 5 - Build exe
 python -m PyInstaller --noconfirm --windowed --clean --name "MapleLedgerPro" --add-data "assets;assets" main.py
 if errorlevel 1 (
     echo Build failed.

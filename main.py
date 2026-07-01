@@ -9,8 +9,6 @@
 # 4) 메소/조각 기록 추가, 수정, 삭제, 필터, 정렬, 조각 판매 정산 기능을 구현했습니다.
 # 5) Matplotlib 기반 기간별 그래프를 추가했습니다.
 # 6) PyInstaller 배포를 고려해 resource_path()로 이미지 경로를 처리했습니다.
-# 7) 그래프 한글 깨짐 방지를 위해 Matplotlib 한글 폰트 설정을 추가했습니다.
-# 8) 버튼/입력창을 더 평평한 스타일로 정리하고 포커스 그림자 느낌을 줄였습니다.
 
 from __future__ import annotations
 
@@ -23,7 +21,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QSize
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -64,6 +62,8 @@ CATEGORY_ZOGAK = "조각"
 TYPE_INCOME = "수입"
 TYPE_EXPENSE = "소모"
 
+MATPLOTLIB_FONT_PROP = None
+
 
 # ==================================================
 # 폰트/렌더링 설정
@@ -89,22 +89,27 @@ def choose_qt_font_family() -> str:
 
 
 def configure_matplotlib_korean_font() -> None:
-    """Matplotlib 그래프에서 한글이 네모로 깨지지 않도록 한글 폰트를 지정합니다."""
+    """Matplotlib 그래프에서 한글이 깨지지 않도록 한글 폰트를 최대한 강하게 지정합니다."""
+    global MATPLOTLIB_FONT_PROP
+
     rcParams["axes.unicode_minus"] = False
     rcParams["figure.facecolor"] = "#ffffff"
     rcParams["axes.facecolor"] = "#ffffff"
     rcParams["savefig.facecolor"] = "#ffffff"
 
-    # Windows에서는 Matplotlib 폰트 캐시에 맑은 고딕이 늦게 잡히는 경우가 있어
-    # 실제 폰트 파일 경로를 먼저 확인합니다.
     windows_font_candidates = [
         Path(r"C:/Windows/Fonts/malgun.ttf"),
         Path(r"C:/Windows/Fonts/malgunbd.ttf"),
+        Path(r"C:/Windows/Fonts/NanumGothic.ttf"),
     ]
     for font_path in windows_font_candidates:
         if font_path.exists():
-            font_manager.fontManager.addfont(str(font_path))
-            rcParams["font.family"] = font_manager.FontProperties(fname=str(font_path)).get_name()
+            try:
+                font_manager.fontManager.addfont(str(font_path))
+            except Exception:
+                pass
+            MATPLOTLIB_FONT_PROP = font_manager.FontProperties(fname=str(font_path))
+            rcParams["font.family"] = MATPLOTLIB_FONT_PROP.get_name()
             return
 
     available_names = {font.name for font in font_manager.fontManager.ttflist}
@@ -120,10 +125,10 @@ def configure_matplotlib_korean_font() -> None:
     for name in preferred_names:
         if name in available_names:
             rcParams["font.family"] = name
+            MATPLOTLIB_FONT_PROP = font_manager.FontProperties(family=name)
             return
 
-    # 마지막 fallback입니다. 한글 폰트가 없는 PC에서는 그래프 한글이 깨질 수 있습니다.
-    # 이 경우 README의 폰트 설치 안내를 따르면 해결됩니다.
+    MATPLOTLIB_FONT_PROP = None
 
 
 # ==================================================
@@ -238,6 +243,16 @@ def make_button(text: str, object_name: str = "PrimaryButton") -> QPushButton:
     button = QPushButton(text)
     button.setObjectName(object_name)
     button.setCursor(Qt.PointingHandCursor)
+    # 변경: Windows 기본 포커스 테두리/점선 때문에 버튼이 깨져 보이는 문제를 줄입니다.
+    button.setFocusPolicy(Qt.NoFocus)
+    return button
+
+
+def make_action_button(text: str, object_name: str) -> QPushButton:
+    """테이블 안에서 잘리지 않는 고정 크기 액션 버튼을 만듭니다."""
+    button = make_button(text, object_name)
+    # 변경: QTableWidget 셀 안에서 버튼이 행 높이에 맞지 않아 잘리는 문제를 막기 위해 고정 크기를 사용합니다.
+    button.setFixedSize(62, 30)
     return button
 
 
@@ -360,6 +375,18 @@ class LedgerChart(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.canvas)
 
+    def _apply_korean_font_to_axes(self, ax) -> None:
+        if MATPLOTLIB_FONT_PROP is None:
+            return
+        for label in ax.get_xticklabels() + ax.get_yticklabels():
+            label.set_fontproperties(MATPLOTLIB_FONT_PROP)
+
+    def _apply_korean_font_to_legend(self, legend) -> None:
+        if MATPLOTLIB_FONT_PROP is None or legend is None:
+            return
+        for text_item in legend.get_texts():
+            text_item.set_fontproperties(MATPLOTLIB_FONT_PROP)
+
     def update_chart(self, records: list[LedgerRecord], days: int, use_zogak_calc: bool, price_per_zogak: int) -> None:
         self.figure.clear()
         ax = self.figure.add_subplot(111)
@@ -399,7 +426,10 @@ class LedgerChart(QWidget):
             width=0.58,
             edgecolor="none",
         )
-        ax.set_ylabel("메소", color="#334155")
+        if MATPLOTLIB_FONT_PROP is not None:
+            ax.set_ylabel("메소", color="#334155", fontproperties=MATPLOTLIB_FONT_PROP)
+        else:
+            ax.set_ylabel("메소", color="#334155")
         ax.set_xticks(x)
         ax.set_xticklabels(labels, rotation=0, color="#334155")
         ax.tick_params(axis="y", colors="#334155")
@@ -421,7 +451,10 @@ class LedgerChart(QWidget):
                 markersize=4.5,
                 label="조각 변동량",
             )
-            ax2.set_ylabel("조각", color="#334155")
+            if MATPLOTLIB_FONT_PROP is not None:
+                ax2.set_ylabel("조각", color="#334155", fontproperties=MATPLOTLIB_FONT_PROP)
+            else:
+                ax2.set_ylabel("조각", color="#334155")
             ax2.tick_params(axis="y", colors="#334155")
             ax2.spines["top"].set_visible(False)
             ax2.spines["left"].set_visible(False)
@@ -429,13 +462,19 @@ class LedgerChart(QWidget):
             lines, labels_left = ax.get_legend_handles_labels()
             lines2, labels_right = ax2.get_legend_handles_labels()
             legend = ax.legend(lines + lines2, labels_left + labels_right, loc="upper left", frameon=True)
+            self._apply_korean_font_to_axes(ax2)
         else:
             legend = ax.legend(loc="upper left", frameon=True)
 
         legend.get_frame().set_facecolor("#ffffff")
         legend.get_frame().set_edgecolor("#e2e8f0")
         legend.get_frame().set_linewidth(0.8)
-        ax.set_title(f"최근 {days}일 기간별 분석", color="#0f172a", pad=12, fontweight="bold")
+        self._apply_korean_font_to_axes(ax)
+        self._apply_korean_font_to_legend(legend)
+        if MATPLOTLIB_FONT_PROP is not None:
+            ax.set_title(f"최근 {days}일 기간별 분석", color="#0f172a", pad=12, fontweight="bold", fontproperties=MATPLOTLIB_FONT_PROP)
+        else:
+            ax.set_title(f"최근 {days}일 기간별 분석", color="#0f172a", pad=12, fontweight="bold")
         self.canvas.draw_idle()
 
 
@@ -615,9 +654,11 @@ class MapleLedgerWindow(QMainWindow):
         top_row.addWidget(self.sort_combo)
         layout.addLayout(top_row)
 
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["날짜", "", "구분", "항목", "금액", "관리"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["날짜", "구분", "항목", "금액", "관리"])
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(68)
+        self.table.setIconSize(QSize(18, 18))
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setAlternatingRowColors(True)
@@ -625,10 +666,10 @@ class MapleLedgerWindow(QMainWindow):
         self.table.setMinimumHeight(300)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
+        self.table.setColumnWidth(4, 250)
         layout.addWidget(self.table)
 
         self.filter_combo.currentTextChanged.connect(self.render_table)
@@ -687,10 +728,10 @@ class MapleLedgerWindow(QMainWindow):
                 background: #f8fafc;
             }
             QLabel#MainTitle {
-                font-size: 26px;
+                font-size: 24px;
                 font-weight: 800;
                 color: #111827;
-                margin-bottom: 2px;
+                margin-bottom: 4px;
             }
             QLabel#SectionTitle {
                 font-size: 18px;
@@ -706,6 +747,9 @@ class MapleLedgerWindow(QMainWindow):
                 color: #64748b;
                 font-size: 13px;
                 font-weight: 500;
+            }
+            QLabel#FileNameText {
+                padding-left: 4px;
             }
             QLabel#AmountUnitText, QLabel#HintText {
                 color: #4f46e5;
@@ -742,11 +786,14 @@ class MapleLedgerWindow(QMainWindow):
             QLineEdit, QComboBox, QDateEdit {
                 background: #ffffff;
                 border: 1px solid #cbd5e1;
-                border-radius: 8px;
+                border-radius: 10px;
                 padding: 8px 12px;
                 min-height: 24px;
                 color: #1e293b;
                 selection-background-color: #c7d2fe;
+            }
+            QComboBox {
+                padding-right: 26px;
             }
             QLineEdit:hover, QComboBox:hover, QDateEdit:hover {
                 border: 1px solid #94a3b8;
@@ -758,21 +805,14 @@ class MapleLedgerWindow(QMainWindow):
             QComboBox::drop-down, QDateEdit::drop-down {
                 subcontrol-origin: padding;
                 subcontrol-position: top right;
-                width: 26px;
+                width: 24px;
                 border: none;
-                border-left: 1px solid #e2e8f0;
                 background: transparent;
-                border-top-right-radius: 8px;
-                border-bottom-right-radius: 8px;
             }
             QComboBox::down-arrow, QDateEdit::down-arrow {
                 image: none;
                 width: 0px;
                 height: 0px;
-                border-left: 4px solid transparent;
-                border-right: 4px solid transparent;
-                border-top: 5px solid #64748b;
-                margin-right: 8px;
             }
             QComboBox QAbstractItemView {
                 background: #ffffff;
@@ -785,21 +825,21 @@ class MapleLedgerWindow(QMainWindow):
             }
 
             QPushButton {
-                border: none;
-                border-radius: 8px;
-                padding: 9px 16px;
-                font-weight: 800;
+                border: 1px solid transparent;
+                border-radius: 10px;
+                padding: 10px 16px;
+                font-weight: 700;
                 color: white;
                 min-height: 24px;
                 outline: none;
+                background-clip: padding;
             }
             QPushButton:focus {
                 outline: none;
-                border: none;
+                border: 1px solid transparent;
             }
             QPushButton:pressed {
-                padding-top: 10px;
-                padding-bottom: 8px;
+                background-clip: padding;
             }
             QPushButton#PrimaryButton {
                 background: #6366f1;
@@ -847,6 +887,41 @@ class MapleLedgerWindow(QMainWindow):
                 border: 1px solid #eef2ff;
             }
 
+            QPushButton#ActionEditButton, QPushButton#ActionDeleteButton, QPushButton#ActionSellButton {
+                border-radius: 8px;
+                padding: 0px;
+                min-height: 30px;
+                max-height: 30px;
+                min-width: 62px;
+                max-width: 62px;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            QPushButton#ActionEditButton {
+                background: #fff7ed;
+                color: #c2410c;
+                border: 1px solid #fdba74;
+            }
+            QPushButton#ActionEditButton:hover {
+                background: #ffedd5;
+            }
+            QPushButton#ActionDeleteButton {
+                background: #fef2f2;
+                color: #b91c1c;
+                border: 1px solid #fca5a5;
+            }
+            QPushButton#ActionDeleteButton:hover {
+                background: #fee2e2;
+            }
+            QPushButton#ActionSellButton {
+                background: #ecfdf5;
+                color: #047857;
+                border: 1px solid #86efac;
+            }
+            QPushButton#ActionSellButton:hover {
+                background: #d1fae5;
+            }
+
             QTableWidget {
                 background: #ffffff;
                 alternate-background-color: #f8fafc;
@@ -856,10 +931,11 @@ class MapleLedgerWindow(QMainWindow):
                 selection-background-color: #eef2ff;
                 selection-color: #1e293b;
                 outline: 0;
+                padding: 4px;
             }
             QHeaderView::section {
-                background: #f1f5f9;
-                color: #334155;
+                background: #f8fafc;
+                color: #475569;
                 border: none;
                 border-bottom: 1px solid #e2e8f0;
                 padding: 10px;
@@ -867,7 +943,7 @@ class MapleLedgerWindow(QMainWindow):
             }
             QTableWidget::item {
                 padding: 8px;
-                border-bottom: 1px solid #e2e8f0;
+                border-bottom: 1px solid #eef2f7;
             }
             QCheckBox {
                 spacing: 8px;
@@ -1161,25 +1237,28 @@ class MapleLedgerWindow(QMainWindow):
 
     def render_table(self) -> None:
         processed = self.processed_records()
+        self.table.clearContents()
         self.table.setRowCount(len(processed))
 
         for row, (original_index, record) in enumerate(processed):
-            self.table.setRowHeight(row, 58)
+            # 변경: Windows 배율/DPI 환경에서 셀 위젯 버튼이 잘리지 않도록 행 높이를 넉넉하게 고정합니다.
+            self.table.setRowHeight(row, 68)
 
             self.table.setItem(row, 0, create_readonly_item(record.date, Qt.AlignCenter))
 
-            icon_item = create_readonly_item("", Qt.AlignCenter)
-            icon_item.setIcon(self.meso_icon if record.category == CATEGORY_MESO else self.zogak_icon)
-            self.table.setItem(row, 1, icon_item)
-
             type_item = create_readonly_item(record.type, Qt.AlignCenter)
             type_item.setForeground(QColor("#2563eb") if record.type == TYPE_INCOME else QColor("#dc2626"))
-            font = type_item.font()
-            font.setBold(True)
-            type_item.setFont(font)
-            self.table.setItem(row, 2, type_item)
+            type_font = type_item.font()
+            type_font.setBold(True)
+            type_item.setFont(type_font)
+            self.table.setItem(row, 1, type_item)
 
-            self.table.setItem(row, 3, create_readonly_item(record.category, Qt.AlignCenter))
+            category_item = create_readonly_item(record.category, Qt.AlignLeft | Qt.AlignVCenter)
+            category_item.setIcon(self.meso_icon if record.category == CATEGORY_MESO else self.zogak_icon)
+            category_font = category_item.font()
+            category_font.setBold(True)
+            category_item.setFont(category_font)
+            self.table.setItem(row, 2, category_item)
 
             sign = "+" if record.type == TYPE_INCOME else "-"
             amount_item = create_readonly_item(f"{sign} {record.amount:,}", Qt.AlignRight | Qt.AlignVCenter)
@@ -1187,15 +1266,18 @@ class MapleLedgerWindow(QMainWindow):
             amount_font = amount_item.font()
             amount_font.setBold(True)
             amount_item.setFont(amount_font)
-            self.table.setItem(row, 4, amount_item)
+            self.table.setItem(row, 3, amount_item)
 
             action_widget = QWidget()
+            action_widget.setMinimumHeight(40)
             action_layout = QHBoxLayout(action_widget)
-            action_layout.setContentsMargins(0, 0, 0, 0)
+            # 변경: 버튼 자체 크기를 고정하고, 레이아웃 여백은 최소화해 셀 안에서 잘리지 않게 합니다.
+            action_layout.setContentsMargins(2, 0, 2, 0)
             action_layout.setSpacing(6)
+            action_layout.setAlignment(Qt.AlignCenter)
 
-            edit_btn = make_button("✏️ 수정", "OrangeButton")
-            delete_btn = make_button("❌ 삭제", "RedButton")
+            edit_btn = make_action_button("수정", "ActionEditButton")
+            delete_btn = make_action_button("삭제", "ActionDeleteButton")
             edit_btn.clicked.connect(lambda checked=False, idx=original_index: self.edit_record(idx))
             delete_btn.clicked.connect(lambda checked=False, idx=original_index: self.delete_record(idx))
 
@@ -1203,13 +1285,13 @@ class MapleLedgerWindow(QMainWindow):
             action_layout.addWidget(delete_btn)
 
             if record.category == CATEGORY_ZOGAK:
-                sell_btn = make_button("💰 판매", "GreenButton")
+                sell_btn = make_action_button("판매", "ActionSellButton")
                 sell_btn.clicked.connect(lambda checked=False, idx=original_index: self.sell_zogak(idx))
                 action_layout.addWidget(sell_btn)
 
-            self.table.setCellWidget(row, 5, action_widget)
+            self.table.setCellWidget(row, 4, action_widget)
 
-        self.table.resizeRowsToContents()
+        self.table.viewport().update()
 
     def get_price_per_zogak(self) -> int:
         try:
